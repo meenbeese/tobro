@@ -7797,7 +7797,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tobro-config"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -7811,7 +7811,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-desktop"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "directories",
  "hex",
@@ -7832,7 +7832,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-helper"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "clap",
@@ -7856,7 +7856,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-install"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "hex",
  "serde_json",
@@ -7867,7 +7867,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-ipc"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -7881,7 +7881,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-leak"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7897,7 +7897,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-osapi"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "system-configuration",
@@ -7909,7 +7909,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-store"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -7926,7 +7926,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-tor"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arti",
@@ -7960,7 +7960,7 @@ dependencies = [
 
 [[package]]
 name = "tobro-tun"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -7974,7 +7974,7 @@ dependencies = [
 
 [[package]]
 name = "tobroctl"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7988,7 +7988,7 @@ dependencies = [
 
 [[package]]
 name = "tobrod"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

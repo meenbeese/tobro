@@ -379,11 +379,22 @@ impl Platform for MacosPlatform {
                                 "could not replace an existing {kind} route: {error}"
                             ))
                         })?;
-                        tobro_osapi::bsd_route::add_route(&route).map_err(|error| {
-                            PlatformError::Route(format!(
-                                "could not install the {kind} route: {error}"
-                            ))
-                        })?;
+                        match tobro_osapi::bsd_route::add_route(&route) {
+                            Ok(()) => {}
+                            // Another process or a kernel-stale entry can still
+                            // report EEXIST after delete; the route is present, so
+                            // the desired state is satisfied.
+                            Err(tobro_osapi::RouteError::Exists) => {
+                                tracing::warn!(
+                                    "route already exists after replace; treating as converged: {kind} {spec:?}"
+                                );
+                            }
+                            Err(error) => {
+                                return Err(PlatformError::Route(format!(
+                                    "could not install the {kind} route: {error}"
+                                )));
+                            }
+                        }
                     }
                     Err(error) => {
                         return Err(PlatformError::Route(format!(

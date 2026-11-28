@@ -163,10 +163,11 @@ fn run_elevated_script<R: Runner>(runner: &R, script: &str) -> Result<(), Instal
         return Ok(());
     }
     let tail = captured.stderr_tail(200);
+    let lower = tail.to_ascii_lowercase();
     Err(
-        if tail.contains("not authorized")
-            || tail.contains("interaction not allowed")
-            || tail.contains("Dismissed")
+        if lower.contains("not authorized")
+            || lower.contains("interaction not allowed")
+            || lower.contains("dismissed")
         {
             InstallError::Elevation(
                 "the privilege prompt was declined or not authorized".to_owned(),
@@ -496,8 +497,12 @@ mod tests {
         assert!(!report.already_clean);
         assert_eq!(report.actions.len(), 3);
         let calls = runner.calls();
-        let (program, args) = calls.first().expect("one elevated call");
-        assert_eq!(program, "pkexec");
+        let elevated: Vec<_> = calls
+            .iter()
+            .filter(|(program, _)| program == "pkexec")
+            .collect();
+        assert_eq!(elevated.len(), 1, "one elevation: {calls:?}");
+        let (_, args) = elevated[0];
         assert!(args[2].contains("systemctl disable --now"), "{:?}", args[2]);
     }
 

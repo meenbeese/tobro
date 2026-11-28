@@ -1070,7 +1070,9 @@ fn bridge_distribution_rejects_wrong_key() {
             .verifying_key()
             .to_bytes(),
     );
-    let err = dist.verify_hex(&other_pk).expect_err("wrong key should fail");
+    let err = dist
+        .verify_hex(&other_pk)
+        .expect_err("wrong key should fail");
     assert!(err.contains("signature verification failed"), "{err}");
 }
 

@@ -464,7 +464,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 key_hex,
                 key_file,
             } => {
-                return bridges_sign(input, output.as_deref(), key_hex.as_deref(), key_file.as_deref());
+                return bridges_sign(
+                    input,
+                    output.as_deref(),
+                    key_hex.as_deref(),
+                    key_file.as_deref(),
+                );
             }
             BridgesCommand::Verify { input, pubkeys } => {
                 return bridges_verify(input, pubkeys);
@@ -1002,7 +1007,10 @@ fn load_bridge_distribution(
         dist.verify_any_hex(&trusted.iter().map(String::as_str).collect::<Vec<_>>())
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     } else if require_signature {
-        anyhow::bail!("{}: bridge distribution is unsigned (signature required)", path.display());
+        anyhow::bail!(
+            "{}: bridge distribution is unsigned (signature required)",
+            path.display()
+        );
     }
     Ok(dist)
 }
@@ -1145,7 +1153,10 @@ async fn bridges_moat(
     Ok(())
 }
 
-fn read_signing_key_hex(key_hex: Option<&str>, key_file: Option<&std::path::Path>) -> anyhow::Result<String> {
+fn read_signing_key_hex(
+    key_hex: Option<&str>,
+    key_file: Option<&std::path::Path>,
+) -> anyhow::Result<String> {
     let raw = if let Some(hex) = key_hex {
         hex.to_owned()
     } else if let Some(path) = key_file {
