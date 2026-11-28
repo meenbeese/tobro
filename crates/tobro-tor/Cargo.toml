@@ -26,6 +26,8 @@ percent-encoding = "2"
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
+hex = { workspace = true }
 
 anyhow = { workspace = true }
 safelog = "0.10"

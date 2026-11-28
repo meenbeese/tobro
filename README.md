@@ -5,10 +5,6 @@ technologies that reproduces the useful surface of Orbot using Rust/Arti and Tau
 Supports connect/disconnect, bridges and pluggable transports, local proxy services,
 onion hosting, Kindness Mode, as well as numerous circumvention methods.
 
-**Status:** M0-M7 shipped; M8 in progress.
-
-- [Read the full plan](TOBRO_PLAN.md) — architecture, technology decisions, Orbot feature-parity matrix, milestones, and risks.
-
 ## Screenshots
 
 | | |

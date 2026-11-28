@@ -182,6 +182,15 @@ enum BridgesCommand {
         /// Filter by country (ISO 3166-1 alpha-2).
         #[arg(long)]
         country: Option<String>,
+        /// Trusted Ed25519 public key (lowercase/hex, 32 bytes) for verifying a
+        /// signed bridge distribution. May be repeated. If the distribution is
+        /// signed, verification is required against these keys (or built-in
+        /// trusted keys).
+        #[arg(long = "pubkey", value_name = "HEX")]
+        pubkeys: Vec<String>,
+        /// Reject unsigned bridge distribution files.
+        #[arg(long)]
+        require_signature: bool,
     },
     /// Export current bridge lines from the daemon config.
     Export {
@@ -216,9 +225,42 @@ enum BridgesCommand {
         /// Local built-in bridge distribution JSON file for fallback.
         #[arg(long, value_name = "PATH")]
         builtin: Option<PathBuf>,
+        /// Trusted Ed25519 public key (hex, 32 bytes) for verifying a signed
+        /// local builtin fallback file. May be repeated.
+        #[arg(long = "pubkey", value_name = "HEX")]
+        pubkeys: Vec<String>,
+        /// Reject an unsigned local builtin fallback file.
+        #[arg(long)]
+        require_signature: bool,
         /// Output only bridge lines as text (default: JSON summary including source/fallback).
         #[arg(long)]
         lines_only: bool,
+    },
+    /// Sign a bridge distribution JSON file with an Ed25519 secret key seed.
+    Sign {
+        /// Path to the bridge distribution JSON file to sign.
+        #[arg(long, value_name = "PATH")]
+        input: PathBuf,
+        /// Output path. Defaults to overwriting the input file in place.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Ed25519 signing key seed as lowercase/hex (32 bytes). WARNING: treat
+        /// as secret; prefer passing via a file or env in real workflows.
+        #[arg(long, value_name = "HEX", conflicts_with = "key_file")]
+        key_hex: Option<String>,
+        /// Read the Ed25519 signing key seed hex from a file (first line/token).
+        #[arg(long, value_name = "PATH", conflicts_with = "key_hex")]
+        key_file: Option<PathBuf>,
+    },
+    /// Verify a bridge distribution JSON file signature.
+    Verify {
+        /// Path to the bridge distribution JSON file to verify.
+        #[arg(long, value_name = "PATH")]
+        input: PathBuf,
+        /// Trusted Ed25519 public key (hex, 32 bytes). May be repeated. Built-in
+        /// trusted keys are also included when configured.
+        #[arg(long = "pubkey", value_name = "HEX")]
+        pubkeys: Vec<String>,
     },
 }
 
@@ -385,14 +427,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 file,
                 transport,
                 country,
+                pubkeys,
+                require_signature,
             } => {
-                return bridges_builtin(file.as_deref(), transport.as_deref(), country.as_deref());
+                return bridges_builtin(
+                    file.as_deref(),
+                    transport.as_deref(),
+                    country.as_deref(),
+                    pubkeys,
+                    *require_signature,
+                );
             }
             BridgesCommand::Moat {
                 country,
                 transport,
                 endpoint,
                 builtin,
+                pubkeys,
+                require_signature,
                 lines_only,
             } => {
                 return bridges_moat(
@@ -400,9 +452,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     transport.as_deref(),
                     endpoint.as_deref(),
                     builtin.as_deref(),
+                    pubkeys,
+                    *require_signature,
                     *lines_only,
                 )
                 .await;
+            }
+            BridgesCommand::Sign {
+                input,
+                output,
+                key_hex,
+                key_file,
+            } => {
+                return bridges_sign(input, output.as_deref(), key_hex.as_deref(), key_file.as_deref());
+            }
+            BridgesCommand::Verify { input, pubkeys } => {
+                return bridges_verify(input, pubkeys);
             }
             BridgesCommand::Export { .. }
             | BridgesCommand::Apply { .. }
@@ -525,7 +590,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             BridgesCommand::Validate { .. }
             | BridgesCommand::Import { .. }
             | BridgesCommand::Builtin { .. }
-            | BridgesCommand::Moat { .. } => unreachable!("handled above"),
+            | BridgesCommand::Moat { .. }
+            | BridgesCommand::Sign { .. }
+            | BridgesCommand::Verify { .. } => unreachable!("handled above"),
         },
         Command::Onion { command } => match command {
             OnionCommand::List => {
@@ -910,13 +977,45 @@ fn bridges_import(input: &str, as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn bridges_trusted_keys(pubkeys: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> = tobro_tor::TRUSTED_BRIDGE_SIGNING_KEYS_HEX
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    for k in pubkeys {
+        let t = k.trim();
+        if !t.is_empty() {
+            keys.push(t.to_owned());
+        }
+    }
+    keys
+}
+
+fn load_bridge_distribution(
+    path: &std::path::Path,
+    pubkeys: &[String],
+    require_signature: bool,
+) -> anyhow::Result<tobro_tor::BridgeDistribution> {
+    let trusted = bridges_trusted_keys(pubkeys);
+    let dist = tobro_tor::BridgeDistribution::load(path).map_err(|e| anyhow::anyhow!(e))?;
+    if dist.is_signed() {
+        dist.verify_any_hex(&trusted.iter().map(String::as_str).collect::<Vec<_>>())
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    } else if require_signature {
+        anyhow::bail!("{}: bridge distribution is unsigned (signature required)", path.display());
+    }
+    Ok(dist)
+}
+
 fn bridges_builtin(
     file: Option<&std::path::Path>,
     transport: Option<&str>,
     country: Option<&str>,
+    pubkeys: &[String],
+    require_signature: bool,
 ) -> anyhow::Result<()> {
     let dist = if let Some(path) = file {
-        tobro_tor::BridgeDistribution::load(path).map_err(|e| anyhow::anyhow!(e))?
+        load_bridge_distribution(path, pubkeys, require_signature)?
     } else {
         tobro_tor::builtin_bridges().map_err(|e| anyhow::anyhow!(e))?
     };
@@ -924,6 +1023,7 @@ fn bridges_builtin(
     let out = json!({
         "version": dist.version,
         "updated": dist.updated,
+        "signed": dist.is_signed(),
         "match": { "transport": transport, "country": country },
         "count": lines.len(),
         "lines": lines,
@@ -1001,6 +1101,8 @@ async fn bridges_moat(
     transport: Option<&str>,
     endpoint: Option<&str>,
     builtin: Option<&std::path::Path>,
+    pubkeys: &[String],
+    require_signature: bool,
     lines_only: bool,
 ) -> anyhow::Result<()> {
     use tobro_tor::moat::{self, MoatClient};
@@ -1010,7 +1112,7 @@ async fn bridges_moat(
         None => MoatClient::new().map_err(|e| anyhow::anyhow!(e))?,
     };
     let local_builtin = if let Some(path) = builtin {
-        Some(tobro_tor::BridgeDistribution::load(path).map_err(|e| anyhow::anyhow!(e))?)
+        Some(load_bridge_distribution(path, pubkeys, require_signature)?)
     } else {
         tobro_tor::builtin_bridges().ok()
     };
@@ -1040,6 +1142,76 @@ async fn bridges_moat(
     if resolved.lines.is_empty() {
         anyhow::bail!("no bridges resolved (Moat unavailable and no matching local built-ins)");
     }
+    Ok(())
+}
+
+fn read_signing_key_hex(key_hex: Option<&str>, key_file: Option<&std::path::Path>) -> anyhow::Result<String> {
+    let raw = if let Some(hex) = key_hex {
+        hex.to_owned()
+    } else if let Some(path) = key_file {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read signing key file {}", path.display()))?
+    } else {
+        anyhow::bail!("provide --key-hex or --key-file");
+    };
+    let key = raw
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if key.is_empty() {
+        anyhow::bail!("signing key is empty");
+    }
+    Ok(key)
+}
+
+fn bridges_sign(
+    input: &std::path::Path,
+    output: Option<&std::path::Path>,
+    key_hex: Option<&str>,
+    key_file: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
+    let key = read_signing_key_hex(key_hex, key_file)?;
+    let mut dist = tobro_tor::BridgeDistribution::load(input).map_err(|e| anyhow::anyhow!(e))?;
+    dist.sign_hex(&key)
+        .map_err(|e| anyhow::anyhow!("failed to sign {}: {e}", input.display()))?;
+    let out_path = output.unwrap_or(input);
+    let json = dist.to_json_pretty().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(out_path, json)
+        .with_context(|| format!("failed to write {}", out_path.display()))?;
+    print_json(&json!({
+        "ok": true,
+        "action": "bridges.sign",
+        "input": input.display().to_string(),
+        "output": out_path.display().to_string(),
+        "signed": true,
+        "version": dist.version,
+        "updated": dist.updated,
+    }))?;
+    Ok(())
+}
+
+fn bridges_verify(input: &std::path::Path, pubkeys: &[String]) -> anyhow::Result<()> {
+    let dist = tobro_tor::BridgeDistribution::load(input).map_err(|e| anyhow::anyhow!(e))?;
+    let trusted = bridges_trusted_keys(pubkeys);
+    let trusted_refs: Vec<&str> = trusted.iter().map(String::as_str).collect();
+    dist.verify_any_hex(&trusted_refs)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", input.display()))?;
+    print_json(&json!({
+        "ok": true,
+        "action": "bridges.verify",
+        "input": input.display().to_string(),
+        "signed": true,
+        "version": dist.version,
+        "updated": dist.updated,
+    }))?;
     Ok(())
 }
 

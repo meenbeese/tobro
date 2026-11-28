@@ -266,9 +266,12 @@ impl BridgeSet {
 
 /// Built-in/importable bridge distribution JSON format (F-30).
 ///
-/// The file may be bundled with the app or loaded from disk. `signature` is
-/// reserved for signed distribution verification (verification is applied when
-/// configured; unsigned/local files may be accepted in development contexts).
+/// The file may be bundled with the app or loaded from disk. When `signature`
+/// is present, it is a lowercase hex Ed25519 signature over the canonical
+/// signable payload: the JSON serialization of this struct with `signature`
+/// omitted (`serde_json::to_vec` on the same struct, struct-field order).
+/// Verification is applied against trusted public keys when configured;
+/// unsigned/local files may be accepted in development contexts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeDistribution {
     /// Format version.
@@ -277,7 +280,8 @@ pub struct BridgeDistribution {
     /// When this distribution was generated/updated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
-    /// Optional signature material (format defined by the update channel).
+    /// Optional Ed25519 signature (lowercase hex, 64 bytes) over the signable
+    /// payload (this struct serialized as JSON with `signature` omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     /// Bridge sets.
@@ -288,6 +292,27 @@ pub struct BridgeDistribution {
 fn bridge_distribution_version() -> u32 {
     1
 }
+
+fn decode_hex_n<const N: usize>(s: &str, label: &str) -> Result<[u8; N], String> {
+    let bytes = hex::decode(s.trim()).map_err(|e| format!("invalid {label} hex: {e}"))?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("invalid {label}: expected {N} bytes, got {}", bytes.len()))
+}
+
+fn decode_hex_32(s: &str, label: &str) -> Result<[u8; 32], String> {
+    decode_hex_n::<32>(s, label)
+}
+
+fn decode_hex_64(s: &str, label: &str) -> Result<[u8; 64], String> {
+    decode_hex_n::<64>(s, label)
+}
+
+/// Default trusted Ed25519 public keys (lowercase hex) for verifying signed
+/// bridge distributions. Empty until official tobro bridge signing keys are
+/// published; verification requires explicit keys or `allow_unsigned`.
+pub const TRUSTED_BRIDGE_SIGNING_KEYS_HEX: &[&str] = &[];
 
 impl Default for BridgeDistribution {
     fn default() -> Self {
@@ -310,6 +335,108 @@ impl BridgeDistribution {
     pub fn to_json_pretty(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self)
             .map_err(|e| format!("failed to serialize bridge JSON: {e}"))
+    }
+
+    /// Canonical bytes that are signed/verified: this struct serialized as JSON
+    /// with `signature` omitted. Struct field order is stable, so this is
+    /// deterministic for a given distribution.
+    pub fn signable_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut unsigned = self.clone();
+        unsigned.signature = None;
+        serde_json::to_vec(&unsigned)
+            .map_err(|e| format!("failed to serialize bridge distribution for signing: {e}"))
+    }
+
+    /// True when a non-empty signature is present.
+    pub fn is_signed(&self) -> bool {
+        self.signature
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Sign the distribution with an Ed25519 signing key (hex-encoded 32-byte
+    /// secret key seed). Sets `signature` to lowercase hex of the 64-byte
+    /// Ed25519 signature.
+    pub fn sign_hex(&mut self, signing_key_hex: &str) -> Result<(), String> {
+        let key_bytes = decode_hex_32(signing_key_hex, "signing key")?;
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&key_bytes);
+        let msg = self.signable_bytes()?;
+        use ed25519_dalek::Signer as _;
+        let sig: ed25519_dalek::Signature = signing_key.sign(&msg);
+        self.signature = Some(hex::encode(sig.to_bytes()));
+        Ok(())
+    }
+
+    /// Verify the distribution's Ed25519 signature against a trusted public key
+    /// (hex-encoded 32 bytes). Returns `Ok(())` only for a valid signature.
+    pub fn verify_hex(&self, verifying_key_hex: &str) -> Result<(), String> {
+        let sig_hex = self
+            .signature
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "bridge distribution is unsigned".to_owned())?;
+        let sig_bytes = decode_hex_64(sig_hex, "signature")?;
+        let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+        let key_bytes = decode_hex_32(verifying_key_hex, "verifying key")?;
+        let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
+            .map_err(|e| format!("invalid bridge signing public key: {e}"))?;
+        let msg = self.signable_bytes()?;
+        verifying_key
+            .verify_strict(&msg, &sig)
+            .map_err(|e| format!("bridge distribution signature verification failed: {e}"))
+    }
+
+    /// Verify the distribution against any of the trusted public keys (hex).
+    /// Returns `Ok(())` if any key verifies. Returns an error if unsigned, if
+    /// no keys are provided, or if no key verifies.
+    pub fn verify_any_hex(&self, verifying_key_hexes: &[&str]) -> Result<(), String> {
+        if !self.is_signed() {
+            return Err("bridge distribution is unsigned".to_owned());
+        }
+        if verifying_key_hexes.is_empty() {
+            return Err(
+                "bridge distribution is signed but no trusted signing keys are configured"
+                    .to_owned(),
+            );
+        }
+        let mut last_err = None;
+        for key in verifying_key_hexes {
+            match self.verify_hex(key) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err
+            .unwrap_or_else(|| "bridge distribution signature verification failed".to_owned()))
+    }
+
+    /// Parse JSON and, if signed, verify against trusted keys. Unsigned
+    /// distributions are accepted when `allow_unsigned` is true.
+    pub fn from_json_verified(
+        json: &str,
+        trusted_keys_hex: &[&str],
+        allow_unsigned: bool,
+    ) -> Result<Self, String> {
+        let dist = Self::from_json(json)?;
+        if dist.is_signed() {
+            dist.verify_any_hex(trusted_keys_hex)?;
+        } else if !allow_unsigned {
+            return Err("bridge distribution is unsigned (signature required)".to_owned());
+        }
+        Ok(dist)
+    }
+
+    /// Load from a file and, if signed, verify against trusted keys. Unsigned
+    /// distributions are accepted when `allow_unsigned` is true.
+    pub fn load_verified(
+        path: &std::path::Path,
+        trusted_keys_hex: &[&str],
+        allow_unsigned: bool,
+    ) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        Self::from_json_verified(&text, trusted_keys_hex, allow_unsigned)
     }
 
     /// Load from a file.
@@ -367,8 +494,9 @@ impl BridgeDistribution {
 /// Minimal embedded built-in bridge distribution.
 ///
 /// Real deployments should ship a signed, updatable `bridges.json` (F-30/F-35).
-/// This default is intentionally empty to avoid bundling stale/region-specific
-/// bridge material in source; load a distribution file or use Moat/custom bridges.
+/// Signed Ed25519 bridge distribution JSON is supported; this default is
+/// intentionally empty and unsigned to avoid bundling stale/region-specific
+/// bridge material in source. Load a distribution file or use Moat/custom bridges.
 pub const BUILTIN_BRIDGES_JSON: &str = r#"{
   "version": 1,
   "updated": null,
@@ -376,9 +504,14 @@ pub const BUILTIN_BRIDGES_JSON: &str = r#"{
 }
 "#;
 
-/// Load the embedded built-in bridge distribution.
+/// Load the embedded built-in bridge distribution. If the embedded distribution
+/// is signed, it is verified against [`TRUSTED_BRIDGE_SIGNING_KEYS_HEX`].
 pub fn builtin_bridges() -> Result<BridgeDistribution, String> {
-    BridgeDistribution::from_json(BUILTIN_BRIDGES_JSON)
+    let dist = BridgeDistribution::from_json(BUILTIN_BRIDGES_JSON)?;
+    if dist.is_signed() {
+        dist.verify_any_hex(TRUSTED_BRIDGE_SIGNING_KEYS_HEX)?;
+    }
+    Ok(dist)
 }
 
 /// Bridge/pluggable transport settings applied to an Arti client config.
@@ -874,4 +1007,120 @@ fn bridge_distribution_json_round_trip_and_match() {
 fn builtin_bridges_loads() {
     let b = builtin_bridges().expect("builtin");
     assert_eq!(b.version, 1);
+}
+
+#[cfg(test)]
+fn test_bridge_signing_key() -> (String, String) {
+    // Deterministic test keypair (seed). Not a production key.
+    let seed = [7u8; 32];
+    let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let verifying = signing.verifying_key();
+    (hex::encode(seed), hex::encode(verifying.to_bytes()))
+}
+
+#[cfg(test)]
+fn sample_signed_distribution() -> BridgeDistribution {
+    BridgeDistribution {
+        version: 1,
+        updated: Some("2026-11-28".to_owned()),
+        signature: None,
+        sets: vec![BridgeSet {
+            id: Some("obfs4".to_owned()),
+            name: Some("obfs4".to_owned()),
+            transport_type: Some("obfs4".to_owned()),
+            bridges: vec!["obfs4 1.2.3.4:1 AAAA cert=x iat-mode=0".to_owned()],
+            countries: vec!["us".to_owned()],
+            source: Some("test".to_owned()),
+            updated: None,
+        }],
+    }
+}
+
+#[test]
+fn bridge_distribution_sign_and_verify_round_trip() {
+    let (sk, pk) = test_bridge_signing_key();
+    let mut dist = sample_signed_distribution();
+    assert!(!dist.is_signed());
+    dist.sign_hex(&sk).expect("sign");
+    assert!(dist.is_signed());
+    dist.verify_hex(&pk).expect("verify");
+    let json = dist.to_json_pretty().expect("json");
+    let parsed = BridgeDistribution::from_json(&json).expect("parse");
+    parsed.verify_hex(&pk).expect("verify parsed");
+}
+
+#[test]
+fn bridge_distribution_rejects_tampered_content() {
+    let (sk, pk) = test_bridge_signing_key();
+    let mut dist = sample_signed_distribution();
+    dist.sign_hex(&sk).expect("sign");
+    dist.updated = Some("tampered".to_owned());
+    let err = dist.verify_hex(&pk).expect_err("tampered should fail");
+    assert!(err.contains("signature verification failed"), "{err}");
+}
+
+#[test]
+fn bridge_distribution_rejects_wrong_key() {
+    let (sk, _pk) = test_bridge_signing_key();
+    let mut dist = sample_signed_distribution();
+    dist.sign_hex(&sk).expect("sign");
+    let other_seed = [9u8; 32];
+    let other_pk = hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&other_seed)
+            .verifying_key()
+            .to_bytes(),
+    );
+    let err = dist.verify_hex(&other_pk).expect_err("wrong key should fail");
+    assert!(err.contains("signature verification failed"), "{err}");
+}
+
+#[test]
+fn bridge_distribution_unsigned_rejected_when_required() {
+    let dist = sample_signed_distribution();
+    let json = dist.to_json_pretty().expect("json");
+    let err = BridgeDistribution::from_json_verified(&json, &[], false)
+        .expect_err("unsigned should be rejected");
+    assert!(err.contains("unsigned"), "{err}");
+    let ok = BridgeDistribution::from_json_verified(&json, &[], true).expect("allow unsigned");
+    assert!(!ok.is_signed());
+}
+
+#[test]
+fn bridge_distribution_signed_requires_trusted_keys() {
+    let (sk, pk) = test_bridge_signing_key();
+    let mut dist = sample_signed_distribution();
+    dist.sign_hex(&sk).expect("sign");
+    let json = dist.to_json_pretty().expect("json");
+    let err = BridgeDistribution::from_json_verified(&json, &[], true)
+        .expect_err("signed with no keys should fail");
+    assert!(err.contains("no trusted signing keys"), "{err}");
+    let ok = BridgeDistribution::from_json_verified(&json, &[pk.as_str()], true).expect("verify");
+    assert!(ok.is_signed());
+}
+
+#[test]
+fn bridge_distribution_verify_any_hex_accepts_matching_key() {
+    let (sk, pk) = test_bridge_signing_key();
+    let other_pk = hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[8u8; 32])
+            .verifying_key()
+            .to_bytes(),
+    );
+    let mut dist = sample_signed_distribution();
+    dist.sign_hex(&sk).expect("sign");
+    dist.verify_any_hex(&[other_pk.as_str(), pk.as_str()])
+        .expect("should verify with matching key");
+}
+
+#[test]
+fn bridge_distribution_load_verified_file() {
+    let (sk, pk) = test_bridge_signing_key();
+    let mut dist = sample_signed_distribution();
+    dist.sign_hex(&sk).expect("sign");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bridges.json");
+    std::fs::write(&path, dist.to_json_pretty().expect("json")).expect("write");
+    let loaded = BridgeDistribution::load_verified(&path, &[pk.as_str()], false).expect("load");
+    assert!(loaded.is_signed());
+    assert_eq!(loaded.sets.len(), 1);
 }
